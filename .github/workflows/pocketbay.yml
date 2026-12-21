@@ -1,0 +1,62 @@
+name: Publish to PocketBay
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pocketbay-4586
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check deployment authorization
+        id: auth
+        env:
+          TOKEN: ${{ secrets.POCKETBAY_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::error::Missing repository secret POCKETBAY_TOKEN. Save it and run this workflow again."
+            exit 1
+          fi
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Package the public site
+        run: |
+          set -eu
+          test -s index.html
+          git archive --format=zip -o "$RUNNER_TEMP/site.zip" HEAD -- . ':(exclude).github' ':(exclude).gitignore' ':(exclude).gitattributes'
+          cd "$RUNNER_TEMP"
+          printf '%s' "$GITHUB_SHA" > pocketbay-version.txt
+          zip -q site.zip pocketbay-version.txt
+          unzip -tq site.zip
+          test "$(stat -c%s site.zip)" -lt 67108864
+      - name: Upload to PocketBay application 4586
+        env:
+          TOKEN: ${{ secrets.POCKETBAY_TOKEN }}
+        run: |
+          set -eu
+          curl --silent --show-error --fail --max-time 210 \
+            -H "Authorization: Bearer $TOKEN" \
+            -F "file=@$RUNNER_TEMP/site.zip;type=application/zip" \
+            -F "message=GitHub main $GITHUB_SHA" \
+            https://pocketbay.com/api/projects/4586/deploy -o "$RUNNER_TEMP/result.json"
+      - name: Verify published commit
+        run: |
+          base=https://himing234-collabgithubio--e.pocketbay.app
+          for i in {1..55}; do
+            version=$(curl -fsS --max-time 10 "$base/pocketbay-version.txt?rev=$GITHUB_SHA&try=$i" || true)
+            if [ "$version" = "$GITHUB_SHA" ]; then
+              curl -fsS --max-time 30 https://himing234-collabgithubio.pocketbay.app/ -o /dev/null
+              echo "Published $GITHUB_SHA to https://himing234-collabgithubio.pocketbay.app/" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::Publication could not be verified. Check PocketBay project 4586 deployment logs."
+          exit 1
